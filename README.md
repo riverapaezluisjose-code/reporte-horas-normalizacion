@@ -1,5 +1,7 @@
 # reporte-horas-normalizacion
 
+[![Pruebas](https://github.com/riverapaezluisjose-code/reporte-horas-normalizacion/actions/workflows/pruebas.yml/badge.svg)](https://github.com/riverapaezluisjose-code/reporte-horas-normalizacion/actions/workflows/pruebas.yml)
+
 Script en Python que convierte las respuestas de un Google Form de reporte de horas en una tabla limpia, una fila por labor, lista para análisis y Power BI.
 
 > Todos los datos de este repositorio son ficticios. Trabajadores, órdenes, centros y máquinas fueron generados con `generar_demo.py`.
@@ -38,7 +40,7 @@ python normalizar.py -e respuestas.xlsx -c catalogo.xlsx -s salida/horas.xlsx
 python normalizar.py --modo-duplicados ultimo_envio
 ```
 
-`-e` se puede repetir para apilar varios archivos de respuestas. Las pruebas corren con `pytest`.
+`-e` se puede repetir para apilar varios archivos de respuestas. Las pruebas corren con `pytest`, y en cada push GitHub Actions repite todo el flujo (datos demo, normalización, cuadre y pruebas) y deja el Excel resultante como descarga en la corrida.
 
 ## Antes y después
 
