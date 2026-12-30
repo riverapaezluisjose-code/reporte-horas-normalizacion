@@ -6,6 +6,10 @@ Script en Python que convierte las respuestas de un Google Form de reporte de ho
 
 > Todos los datos de este repositorio son ficticios. Operarios, pedidos, centros y máquinas fueron generados con `generar_demo.py`.
 
+## De dónde sale
+
+Lo hice para poder usar el histórico de horas de una planta: más de 20.000 registros. No todos tenían errores, pero los pasé todos por la misma limpieza para que sirvieran en las métricas. Ese histórico no está aquí; el repositorio trae datos de demostración.
+
 ## El problema
 
 En una planta de producción los operarios reportan su día en un formulario: quién es, qué fecha reporta y, por cada cambio de labor, la labor, el pedido, el centro, la máquina y la hora de inicio. Google Forms guarda todo eso en una sola fila por envío, con hasta 10 bloques de seis columnas hacia la derecha. Esa tabla no sirve para sumar horas por pedido ni por máquina.
