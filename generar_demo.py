@@ -55,7 +55,7 @@ def labor(hora, cod="A2", centro=None, maquina=None, num=None):
 
 
 def jornada_normal():
-    # las horas se escriben de varias formas, como pasa en la vida real
+    # las horas se escriben de varias formas
     entrada = azar.choice(["0700", "700", "7:00", "07:00"])
     medio = azar.choice(["1000", "10:00", "1000", "10:00", "10.00"])
     labores = [
