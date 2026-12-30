@@ -104,6 +104,12 @@ def test_hora_invalida_no_cierra_turno():
     assert tipos == {1: "Labor", 2: "Fin de jornada", 3: "Sin hora válida"}
 
 
+def test_operario_que_no_esta_en_el_catalogo():
+    df, *_ = procesar([("601 OPERARIO NUEVO", "09/10/2026", [
+        ("0700", "1001", "A2"), ("1600", "", "C3")])])
+    assert df["Alertas"].str.contains("Operario no está en el catálogo").all()
+
+
 def test_cuadre_con_envio_repetido():
     envio = ("501 OPERARIO DEMO 501", "09/10/2026", [("0700", "1001", "A2"), ("1600", "", "C3")])
     for modo, normalizadas, descartadas in [("combinar", 4, 0), ("ultimo_envio", 2, 2)]:

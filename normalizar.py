@@ -328,13 +328,13 @@ def normalizar(largo: pd.DataFrame, cat: dict, cfg: dict) -> tuple[pd.DataFrame,
                "Operario no está en el catálogo actual")
 
         def nombre_distinto(i):
+            if cod[i] not in oper:
+                return False
             a = set(sin_tildes(df.at[i, "_nombre"]).split())
-            b = set(sin_tildes(oper[df.at[i, "Cod_Operario"]]).split())
+            b = set(sin_tildes(oper[cod[i]]).split())
             return len(a & b) < 2
 
-        en_cat = cod.notna() & cod.isin(oper.keys())
-        distinto = pd.Series(False, index=df.index)
-        distinto[en_cat] = [nombre_distinto(i) for i in df.index[en_cat]]
+        distinto = pd.Series([nombre_distinto(i) for i in df.index], index=df.index, dtype=bool)
         al.add(distinto, SEV_ADV, lambda i: (
             f"Código {df.at[i, 'Cod_Operario']} en catálogo pertenece a "
             f"'{oper[df.at[i, 'Cod_Operario']]}'"))
