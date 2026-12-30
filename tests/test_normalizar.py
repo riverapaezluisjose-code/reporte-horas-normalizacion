@@ -9,27 +9,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import normalizar as nz  # noqa: E402
 
 CATALOGO = {
-    "trabajadores": {"501": "OPERARIO DEMO 501", "502": "OPERARIO DEMO 502"},
-    "centros": {"0": "0 - GENERAL", "1": "1 - CENTRO 1"},
-    "actividades": {"10": "10 - PREPARACIÓN", "11": "11 - PRODUCCIÓN",
-                    "20": "20 - PAUSA", "23": "23 - PERMISO"},
-    "maquinas": {"0": "0 - SIN MAQUINA", "1": "1 - MAQUINA 01"},
+    "operarios": {"501": "OPERARIO DEMO 501", "502": "OPERARIO DEMO 502"},
+    "centros": {"1": "1 - CORTE", "90": "90 - SIN CENTRO"},
+    "labores": {"A1": "A1 - PREPARAR MÁQUINA", "A2": "A2 - OPERAR MÁQUINA",
+                "C1": "C1 - DESCANSO", "C2": "C2 - SALIDA ANTICIPADA",
+                "C3": "C3 - FIN DE JORNADA"},
+    "maquinas": {"1": "1 - MAQUINA 01", "90": "90 - SIN MAQUINA"},
 }
 
 
 def formulario(envios, bloques=4):
     """Arma una tabla con el mismo formato ancho del formulario."""
-    columnas = ["Marca temporal", "Trabajador", "Fecha del reporte"]
+    columnas = ["Marca temporal", "Fecha trabajada", "Operario"]
     for n in range(bloques):
         sufijo = f".{n}" if n else ""
-        columnas += [f"Hora de inicio{sufijo}", f"Número de orden{sufijo}",
-                     f"Centro de trabajo{sufijo}", f"Actividad{sufijo}",
-                     f"Máquina{sufijo}", f"¿Realizó más actividades?{sufijo}"]
+        columnas += [f"Labor{sufijo}", f"Pedido{sufijo}",
+                     f"Centro{sufijo}", f"Máquina{sufijo}",
+                     f"Hora de inicio{sufijo}", f"¿Agregar otra labor?{sufijo}"]
     filas = []
-    for trabajador, fecha, labores in envios:
-        fila = [datetime(2026, 10, 9, 18, 0), trabajador, fecha]
-        for hora, orden, actividad in labores:
-            fila += [hora, orden, "1 - CENTRO 1", actividad, "1 - MAQUINA 01", "Sí"]
+    for operario, fecha, labores in envios:
+        fila = [datetime(2026, 10, 9, 18, 0), fecha, operario]
+        for hora, pedido, labor in labores:
+            fila += [labor, pedido, "1 - CORTE", "1 - MAQUINA 01", hora, "Sí"]
         fila += [None] * (len(columnas) - len(fila))
         filas.append(fila)
     return pd.DataFrame(filas, columns=columnas)
@@ -60,43 +61,51 @@ def test_fecha_siempre_dia_primero():
     assert pd.isna(nz.parse_fecha("31/31/2026"))
 
 
-def test_orden_con_letra_no_se_recorta():
+def test_pedido_con_letra_no_se_recorta():
     df, *_ = procesar([("501 OPERARIO DEMO 501", "09/10/2026", [
-        ("0700", "1043A", "11"), ("1200", "", "20")])])
-    labor = df[df["Item"] == 1].iloc[0]
-    assert labor["Orden"] == "1043A"
+        ("0700", "1043A", "A2"), ("1200", "", "C3")])])
+    labor = df[df["Consecutivo"] == 1].iloc[0]
+    assert labor["Pedido"] == "1043A"
     assert "no estándar" not in labor["Alertas"]
 
 
-def test_fin_de_turno_y_permiso():
+def test_fin_de_jornada_y_salida_anticipada():
     df, *_ = procesar([
-        ("501 OPERARIO DEMO 501", "09/10/2026", [("0700", "1001", "11"), ("1600", "", "20")]),
-        ("502 OPERARIO DEMO 502", "09/10/2026", [("0700", "1001", "11"), ("1100", "", "23")]),
+        ("501 OPERARIO DEMO 501", "09/10/2026", [("0700", "1001", "A2"), ("1600", "", "C3")]),
+        ("502 OPERARIO DEMO 502", "09/10/2026", [("0700", "1001", "A2"), ("1100", "", "C2")]),
     ])
-    ultimas = df.sort_values("Item").groupby("Cod_Trabajador").last()["Tipo_Registro"]
-    assert ultimas["501"] == "Fin de turno"
-    assert ultimas["502"] == "Fin de turno (permiso)"
-    primera = df[(df["Cod_Trabajador"] == "501") & (df["Item"] == 1)].iloc[0]
+    ultimas = df.sort_values("Consecutivo").groupby("Cod_Operario").last()["Tipo_Registro"]
+    assert ultimas["501"] == "Fin de jornada"
+    assert ultimas["502"] == "Salida anticipada"
+    primera = df[(df["Cod_Operario"] == "501") & (df["Consecutivo"] == 1)].iloc[0]
     assert primera["Horas_Decimal"] == 9
+
+
+def test_descanso_como_ultima_labor_no_cierra_jornada():
+    df, *_ = procesar([("501 OPERARIO DEMO 501", "09/10/2026", [
+        ("0700", "1001", "A2"), ("1200", "", "C1")])])
+    ultima = df[df["Consecutivo"] == 2].iloc[0]
+    assert ultima["Tipo_Registro"] == "Descanso"
+    assert "sin marca de salida" in ultima["Alertas"]
 
 
 def test_turno_nocturno_pasa_medianoche():
     df, *_ = procesar([("501 OPERARIO DEMO 501", "09/10/2026", [
-        ("1800", "1001", "11"), ("2300", "", "20"), ("0100", "1001", "11"), ("0400", "", "20")])])
-    df = df.sort_values("Item")
+        ("1800", "1001", "A2"), ("2300", "", "C1"), ("0100", "1001", "A2"), ("0400", "", "C3")])])
+    df = df.sort_values("Consecutivo")
     assert df["Horas_Decimal"].tolist()[:3] == [5, 2, 3]
     assert df["Alertas"].str.contains("Turno nocturno").sum() == 2
 
 
 def test_hora_invalida_no_cierra_turno():
     df, *_ = procesar([("501 OPERARIO DEMO 501", "09/10/2026", [
-        ("0700", "1001", "11"), ("1600", "", "20"), ("7:75", "1001", "11")])])
-    tipos = dict(zip(df["Item"], df["Tipo_Registro"]))
-    assert tipos == {1: "Labor", 2: "Fin de turno", 3: "Sin hora válida"}
+        ("0700", "1001", "A2"), ("1600", "", "C3"), ("7:75", "1001", "A2")])])
+    tipos = dict(zip(df["Consecutivo"], df["Tipo_Registro"]))
+    assert tipos == {1: "Labor", 2: "Fin de jornada", 3: "Sin hora válida"}
 
 
 def test_cuadre_con_envio_repetido():
-    envio = ("501 OPERARIO DEMO 501", "09/10/2026", [("0700", "1001", "11"), ("1600", "", "20")])
+    envio = ("501 OPERARIO DEMO 501", "09/10/2026", [("0700", "1001", "A2"), ("1600", "", "C3")])
     for modo, normalizadas, descartadas in [("combinar", 4, 0), ("ultimo_envio", 2, 2)]:
         df, descartados, cuadre, _ = procesar([envio, envio], modo_duplicados=modo)
         valores = dict(zip(cuadre["Indicador"], cuadre["Valor"]))

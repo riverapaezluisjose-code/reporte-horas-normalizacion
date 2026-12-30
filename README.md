@@ -4,26 +4,25 @@
 
 Script en Python que convierte las respuestas de un Google Form de reporte de horas en una tabla limpia, una fila por labor, lista para análisis y Power BI.
 
-> Todos los datos de este repositorio son ficticios. Trabajadores, órdenes, centros y máquinas fueron generados con `generar_demo.py`.
+> Todos los datos de este repositorio son ficticios. Operarios, pedidos, centros y máquinas fueron generados con `generar_demo.py`.
 
 ## El problema
 
-En una planta de producción los operarios reportan su día en un formulario: quién es, qué fecha reporta y, por cada cambio de labor, la hora de inicio, la orden, el centro de trabajo, la actividad y la máquina. Google Forms guarda todo eso en una sola fila por envío, con hasta 26 bloques de seis columnas hacia la derecha. Esa tabla no sirve para sumar horas por orden ni por máquina.
+En una planta de producción los operarios reportan su día en un formulario: quién es, qué fecha reporta y, por cada cambio de labor, la labor, el pedido, el centro, la máquina y la hora de inicio. Google Forms guarda todo eso en una sola fila por envío, con hasta 10 bloques de seis columnas hacia la derecha. Esa tabla no sirve para sumar horas por pedido ni por máquina.
 
-Encima, los datos llegan como los escribe la gente: `730`, `7:30`, `7.30` o `4:00 p.m.` para la misma idea; envíos repetidos; turnos que pasan la medianoche; jornadas sin hora de salida.
-
-La captura la hace [reporte-horas-apps-script](https://github.com/riverapaezluisjose-code/reporte-horas-apps-script). Este repo es lo que viene después: limpiar lo que se capturó.
+Además, los datos llegan como los escribe la gente: `730`, `7:30`, `7.30` o `4:00 p.m.` para la misma idea; envíos repetidos; turnos que pasan la medianoche; jornadas sin hora de salida.
 
 ## Qué hace
 
 - Detecta los bloques por el texto del encabezado, no por la posición, así que no se rompe si alguien agrega una pregunta al formulario.
 - Lee horas en formato militar, con dos puntos, con punto y con a.m./p.m. Las fechas siempre se leen como dd/mm.
 - Ordena las labores de cada jornada y calcula hora de fin y horas dedicadas.
-- Reconoce el cierre del turno (una PAUSA o un PERMISO como última labor) y el turno nocturno.
-- Cruza centro, actividad y máquina contra el catálogo. Si un código no existe, conserva lo que digitó el operario y lo marca.
+- Reconoce el cierre de la jornada (`C3 - FIN DE JORNADA` o `C2 - SALIDA ANTICIPADA` como última labor) y el turno nocturno. Un descanso (`C1`) nunca la cierra.
+- Exige pedido en las labores del grupo A (preparar máquina, operar máquina y trabajo manual).
+- Cruza centro, labor y máquina contra el catálogo. Si un código no existe, conserva lo que digitó el operario y lo marca.
 - No corrige nada por su cuenta: todo lo dudoso queda en las columnas `Severidad` y `Alertas`.
 
-El resultado es un Excel con tres hojas: `Normalizado`, `Resumen_Alertas` y `Cuadre`. Esta última confirma que el número de bloques leídos es igual al de filas de salida más las descartadas, para saber que no se perdió ni se duplicó nada. Fechas y horas salen como tipos reales de Excel, no como texto.
+El resultado es un Excel con tres hojas: `Normalizado`, `Resumen_Alertas` y `Cuadre`. Esta última confirma que el número de bloques leídos es igual al de filas de salida más las descartadas, así se ve que no se perdió ni se duplicó nada. Fechas y horas salen como tipos reales de Excel, no como texto.
 
 ## Cómo correrlo
 
@@ -44,21 +43,21 @@ python normalizar.py --modo-duplicados ultimo_envio
 
 ## Antes y después
 
-Un envío del formulario (recortado; en el original sigue hasta el bloque 26):
+Un envío del formulario (recortado: faltan las columnas `Centro` y `¿Agregar otra labor?`, y en el original sigue hasta el bloque 10):
 
-| Marca temporal | Trabajador | Fecha del reporte | Hora de inicio | Número de orden | Actividad | Máquina | Hora de inicio | Número de orden | Actividad | Máquina | … |
+| Marca temporal | Fecha trabajada | Operario | Labor | Pedido | Máquina | Hora de inicio | Labor | Pedido | Máquina | Hora de inicio | … |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 20/10/2026 17:27 | 505 OPERARIO DEMO 505 | 20/10/2026 | 0700 | 1043A | 10 - PREPARACIÓN | 8 - MAQUINA 08 | 0730 | 1043A | 11 - PRODUCCIÓN | 45 | … |
+| 20/10/2026 17:39 | 20/10/2026 | 505 OPERARIO DEMO 505 | A1 - PREPARAR MÁQUINA | 1043A | 1 - MAQUINA 01 | 0700 | A2 - OPERAR MÁQUINA | 1043A | 45 | 0730 | … |
 
 Lo mismo después de normalizar (algunas columnas):
 
-| Ítem | Inicio | Fin | Horas | Orden | Actividad | Máquina | Tipo | Alertas |
+| Consecutivo | Desde | Hasta | Horas | Pedido | Labor | Máquina | Tipo | Alertas |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 07:00 | 07:30 | 0.5 | 1043A | 10 - PREPARACIÓN | 8 - MAQUINA 08 | Labor | OK |
-| 2 | 07:30 | 12:00 | 4.5 | 1043A | 11 - PRODUCCIÓN | 45 | Labor | Máquina '45' no existe en el catálogo |
-| 3 | 12:00 | 12:30 | 0.5 | 0 | 20 - PAUSA | 0 - SIN MAQUINA | Pausa | OK |
-| 4 | 12:30 | 16:30 | 4.0 | 1043A | 11 - PRODUCCIÓN | 1 - MAQUINA 01 | Labor | OK |
-| 5 | 16:30 | | | 0 | 20 - PAUSA | 0 - SIN MAQUINA | Fin de turno | OK |
+| 1 | 07:00 | 07:30 | 0.5 | 1043A | A1 - PREPARAR MÁQUINA | 1 - MAQUINA 01 | Labor | OK |
+| 2 | 07:30 | 12:00 | 4.5 | 1043A | A2 - OPERAR MÁQUINA | 45 | Labor | Máquina '45' no existe en el catálogo |
+| 3 | 12:00 | 12:30 | 0.5 | 0 | C1 - DESCANSO | 90 - SIN MAQUINA | Descanso | OK |
+| 4 | 12:30 | 16:30 | 4.0 | 1043A | A2 - OPERAR MÁQUINA | 6 - MAQUINA 06 | Labor | OK |
+| 5 | 16:30 | | | 0 | C3 - FIN DE JORNADA | 90 - SIN MAQUINA | Fin de jornada | OK |
 
 ## Alertas
 
@@ -66,21 +65,29 @@ Cada fila queda con una severidad (`Error`, `Advertencia`, `Info` u `OK`) y el t
 
 | Severidad | Alerta |
 |---|---|
-| Error | Hora de inicio vacía o inválida (`7:75`), fecha inválida o fuera de rango, trabajador sin código |
+| Error | Hora de inicio vacía o inválida (`7:75`), fecha inválida o fuera de rango, operario sin código |
 | Advertencia | Jornada enviada más de una vez, hora fuera de secuencia, jornada sin marca de salida, duración 00:00 |
-| Advertencia | Centro, actividad o máquina que no está en el catálogo; orden con formato raro (`VISITA`); actividad productiva sin orden |
+| Advertencia | Centro, labor o máquina que no está en el catálogo; pedido con formato raro (`VISITA`); labor del grupo A sin pedido |
 | Advertencia | Labor de más de 10 h, jornada de más de 14 h, reporte enviado muchos días después |
 | Info | Domingo, festivo, turno nocturno, hora escrita con punto o sin minutos |
 
-Una hora inválida no cierra el turno: esa labor queda como `Sin hora válida` y el resto de la jornada se marca como no confiable.
+Una hora inválida no cierra la jornada: esa labor queda como `Sin hora válida` y el resto de la jornada se marca como no confiable.
 
-Los datos demo traen a propósito un caso de cada tipo: hora mal digitada, envío repetido, horas fuera de orden, jornada sin salida, turno nocturno, domingo, máquina fuera de catálogo y una orden con texto.
+Los datos demo traen a propósito un caso de cada tipo: hora mal digitada, envío repetido, horas fuera de orden, jornada sin salida, turno nocturno, domingo, máquina fuera de catálogo y un pedido con texto.
 
 ## Cómo adaptarlo
 
-El catálogo vive en `datos/catalogo.xlsx`, hoja `Catalogo`, con cuatro columnas: `Trabajadores`, `Centro de trabajo`, `Actividad` y `Maquina`. Cada valor empieza por su código (`11 - PRODUCCIÓN`, `501 OPERARIO DEMO 501`), que es lo que se usa para cruzar.
+El catálogo vive en `datos/catalogo.xlsx`, hoja `Catalogo`, con cuatro columnas: `Operarios`, `Centros`, `Labores` y `Maquinas`. Cada valor empieza por su código (`A2 - OPERAR MÁQUINA`, `501 OPERARIO DEMO 501`), que es lo que se usa para cruzar.
 
-Las reglas están en el diccionario `CONFIG` al inicio de `normalizar.py`: qué actividades cierran el turno, desde qué hora se considera turno nocturno, el patrón de las órdenes, los límites de horas, el país para los festivos (librería `holidays`) y qué hacer con los envíos repetidos (`combinar` o `ultimo_envio`).
+Las reglas están en el diccionario `CONFIG` al inicio de `normalizar.py`: qué labores cierran la jornada, cuáles exigen pedido, desde qué hora se considera turno nocturno, el patrón de los pedidos, los límites de horas, el país para los festivos (librería `holidays`) y qué hacer con los envíos repetidos (`combinar` o `ultimo_envio`).
+
+## Proyectos relacionados
+
+Este script es el segundo paso de una cadena de tres:
+
+1. [reporte-horas-apps-script](https://github.com/riverapaezluisjose-code/reporte-horas-apps-script): la app que reemplaza el formulario y captura una fila por labor desde el celular.
+2. **reporte-horas-normalizacion** (este): limpia lo que se había reportado por formulario. Las primeras 11 columnas de la salida siguen el mismo orden que la hoja `Labores` de la app.
+3. [trazabilidad-pedidos-power-bi](https://github.com/riverapaezluisjose-code/trazabilidad-pedidos-power-bi): informe de Power BI que sigue cada pedido desde la cotización hasta la entrega y lo cruza con las horas de planta.
 
 ## Licencia
 

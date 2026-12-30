@@ -1,7 +1,7 @@
 """Normaliza las respuestas del formulario de reporte de horas.
 
-El formulario guarda cada envío en una sola fila con hasta 26 bloques de
-actividad hacia la derecha. Este script los pasa a una tabla plana (una fila
+El formulario guarda cada envío en una sola fila con hasta 10 bloques de
+labor hacia la derecha. Este script los pasa a una tabla plana (una fila
 por labor), calcula hora de fin y horas dedicadas, y deja marcado en
 Severidad/Alertas todo lo que se vea raro. No corrige datos: solo los señala.
 
@@ -35,17 +35,17 @@ CONFIG = {
     "hoja_catalogo": "Catalogo",
     "archivo_salida": BASE / "salida" / "reporte_normalizado.xlsx",
 
-    "fecha_minima": "2025-08-01",
+    "fecha_minima": "2026-01-01",
     "dias_atraso_max": 15,
     "max_horas_labor": 10,
     "max_horas_jornada": 14,
     "inicio_turno_nocturno": "17:00",   # si la jornada arranca después, puede cruzar medianoche
-    "actividades_cierre": {"20"},       # PAUSA como última fila = fin de turno
-    "actividades_permiso": {"23"},      # PERMISO como última fila = salida autorizada
-    "actividades_pausa": {"20"},
-    "actividades_requieren_orden": {"10", "11", "12"},
-    "patron_orden": r"^\d{4}[A-Z]?$",   # 1043, 1043A
-    "validar_trabajadores": True,
+    "labores_cierre": {"C3"},               # fin de jornada como última labor
+    "labores_salida_anticipada": {"C2"},    # salida anticipada como última labor
+    "labores_descanso": {"C1"},             # el descanso nunca cierra la jornada
+    "labores_requieren_pedido": {"A1", "A2", "A3"},
+    "patron_pedido": r"^\d{4}[A-Z]?$",   # 1043, 1043A
+    "validar_operarios": True,
     "pais_festivos": "CO",
 
     # "combinar": une los envíos repetidos en una jornada y alerta.
@@ -55,12 +55,11 @@ CONFIG = {
 }
 
 COLS_SALIDA = [
-    "Fecha_Envio", "Trabajador", "Fecha", "Item",
-    "Hora_Inicio", "Hora_Fin", "Duracion", "Orden",
-    "Centro", "Actividad", "Maquina",
+    "Fecha trabajada", "Operario", "Pedido", "Centro", "Labor", "Máquina",
+    "Desde", "Hasta", "Duración", "Consecutivo", "Enviado el",
 ]
 COLS_EXTRA = [
-    "Cod_Trabajador", "Horas_Decimal", "Tipo_Registro", "ID_Registro",
+    "Cod_Operario", "Horas_Decimal", "Tipo_Registro", "ID_Registro",
     "Archivo_Origen", "Fila_Origen", "Bloque_Origen", "Severidad", "Alertas",
 ]
 
@@ -93,9 +92,9 @@ def texto_limpio(v) -> str:
 
 
 def extraer_codigo(v) -> str | None:
-    # '06' -> '6', '6 - CENTRO 6' -> '6', 6.0 -> '6'
-    m = re.match(r"^0*(\d+)", texto_limpio(v))
-    return m.group(1) if m else None
+    # '06' -> '6', '6 - ACABADO' -> '6', 6.0 -> '6', 'a2 - OPERAR MÁQUINA' -> 'A2'
+    m = re.match(r"^([A-Za-z]?)0*(\d+)", texto_limpio(v))
+    return m.group(1).upper() + m.group(2) if m else None
 
 
 def parse_hora(v) -> tuple[int | None, str | None]:
@@ -187,23 +186,23 @@ def cargar_catalogo(ruta: Path, hoja: str) -> dict:
         raise KeyError(f"El catálogo no tiene una columna con '{clave}'")
 
     fuente = {
-        "trabajadores": columna("trabajador"),
+        "operarios": columna("operario"),
         "centros": columna("centro"),
-        "actividades": columna("actividad"),
+        "labores": columna("labor"),
         "maquinas": columna("maquina"),
     }
     cat = {}
-    for k in ("centros", "actividades", "maquinas"):
+    for k in ("centros", "labores", "maquinas"):
         cat[k] = {}
         for etiqueta in fuente[k]:
             cod = extraer_codigo(etiqueta)
             if cod is not None and etiqueta.strip():
                 cat[k][cod] = re.sub(r"\s+", " ", etiqueta).strip()
-    cat["trabajadores"] = {}
-    for etiqueta in fuente["trabajadores"]:
+    cat["operarios"] = {}
+    for etiqueta in fuente["operarios"]:
         m = re.match(r"^\s*0*(\d+)\s+(.*)$", etiqueta)
         if m:
-            cat["trabajadores"][m.group(1)] = m.group(2).strip()
+            cat["operarios"][m.group(1)] = m.group(2).strip()
     log.info("Catálogo cargado desde %s", ruta.name)
     return cat
 
@@ -226,31 +225,32 @@ def detectar_columnas(df: pd.DataFrame, archivo: str) -> tuple[dict, list[dict]]
 
     fijas = {
         "ingreso": buscar("marca temporal"),
-        "trabajador": buscar("trabajador"),
-        "fecha": buscar("fecha del reporte"),
+        "fecha": buscar("fecha trabajada"),
+        "operario": buscar("operario"),
     }
 
-    # cada bloque arranca en 'Hora de inicio' y le siguen orden, centro, actividad, máquina, ¿más?
-    esperado = ["orden", "centro", "actividad", "maquina"]
+    # cada bloque arranca en 'Labor' y le siguen pedido, centro, máquina, hora de inicio, ¿otra?
+    esperado = {"pedido": "pedido", "centro": "centro", "maquina": "maquina",
+                "hora": "hora de inicio"}
     bloques = []
     for i, b in enumerate(base):
-        if not b.startswith("hora de inicio"):
+        if not b.startswith("labor"):
             continue
-        bloque = {"hora": cols[i]}
-        for desp, clave in enumerate(esperado, start=1):
+        bloque = {"labor": cols[i]}
+        for desp, (clave, texto) in enumerate(esperado.items(), start=1):
             j = i + desp
-            if j >= len(cols) or clave not in base[j]:
+            if j >= len(cols) or texto not in base[j]:
                 encontrado = cols[j] if j < len(cols) else "FIN"
                 raise ValueError(f"[{archivo}] Bloque #{len(bloques) + 1}: se esperaba "
-                                 f"'{clave}' en la columna {j + 1} y llegó '{encontrado}'.")
+                                 f"'{texto}' en la columna {j + 1} y llegó '{encontrado}'.")
             bloque[clave] = cols[j]
         j = i + 5
-        bloque["mas"] = cols[j] if j < len(cols) and "mas actividades" in base[j] else None
+        bloque["mas"] = cols[j] if j < len(cols) and "agregar otra labor" in base[j] else None
         bloques.append(bloque)
 
     if not bloques:
-        raise ValueError(f"[{archivo}] No hay columnas 'Hora de inicio'.")
-    log.info("[%s] %d bloques de actividad detectados", archivo, len(bloques))
+        raise ValueError(f"[{archivo}] No hay columnas 'Labor'.")
+    log.info("[%s] %d bloques de labor detectados", archivo, len(bloques))
     return fijas, bloques
 
 
@@ -260,13 +260,13 @@ def despivotar(df: pd.DataFrame, archivo: str) -> tuple[pd.DataFrame, dict]:
     df["_fila"] = df.index + 2  # fila real en Excel
     df["_envio"] = archivo + "#" + df["_fila"].astype(str)
 
-    campos = {"hora": "hora", "orden": "orden", "centro": "centro",
-              "actividad": "actividad", "maquina": "maquina"}
+    campos = {"hora": "hora", "pedido": "pedido", "centro": "centro",
+              "labor": "labor", "maquina": "maquina"}
     partes, con_datos = [], 0
     for n, bloque in enumerate(bloques, start=1):
         t = pd.DataFrame({
             "ingreso_raw": df[fijas["ingreso"]],
-            "trabajador_raw": df[fijas["trabajador"]],
+            "operario_raw": df[fijas["operario"]],
             "fecha_raw": df[fijas["fecha"]],
             **{f"{c}_raw": df[bloque[k]] for c, k in campos.items()},
             "Fila_Origen": df["_fila"],
@@ -315,40 +315,40 @@ def normalizar(largo: pd.DataFrame, cat: dict, cfg: dict) -> tuple[pd.DataFrame,
     df = largo.copy()
     al = Alertas(df.index)
 
-    df["Trabajador"] = df["trabajador_raw"].map(texto_limpio)
-    partes = df["Trabajador"].str.extract(r"^0*(\d+)\s*(.*)$")
-    df["Cod_Trabajador"] = partes[0]
+    df["Operario"] = df["operario_raw"].map(texto_limpio)
+    partes = df["Operario"].str.extract(r"^0*(\d+)\s*(.*)$")
+    df["Cod_Operario"] = partes[0]
     df["_nombre"] = partes[1].fillna("")
-    al.add(df["Cod_Trabajador"].isna(), SEV_ERROR, "Trabajador sin código")
+    al.add(df["Cod_Operario"].isna(), SEV_ERROR, "Operario sin código")
 
-    if cfg["validar_trabajadores"] and cat["trabajadores"]:
-        trab = cat["trabajadores"]
-        cod = df["Cod_Trabajador"]
-        al.add(cod.notna() & ~cod.isin(trab.keys()), SEV_INFO,
-               "Trabajador no está en el catálogo actual")
+    if cfg["validar_operarios"] and cat["operarios"]:
+        oper = cat["operarios"]
+        cod = df["Cod_Operario"]
+        al.add(cod.notna() & ~cod.isin(oper.keys()), SEV_INFO,
+               "Operario no está en el catálogo actual")
 
         def nombre_distinto(i):
             a = set(sin_tildes(df.at[i, "_nombre"]).split())
-            b = set(sin_tildes(trab[df.at[i, "Cod_Trabajador"]]).split())
+            b = set(sin_tildes(oper[df.at[i, "Cod_Operario"]]).split())
             return len(a & b) < 2
 
-        en_cat = cod.notna() & cod.isin(trab.keys())
+        en_cat = cod.notna() & cod.isin(oper.keys())
         distinto = pd.Series(False, index=df.index)
         distinto[en_cat] = [nombre_distinto(i) for i in df.index[en_cat]]
         al.add(distinto, SEV_ADV, lambda i: (
-            f"Código {df.at[i, 'Cod_Trabajador']} en catálogo pertenece a "
-            f"'{trab[df.at[i, 'Cod_Trabajador']]}'"))
+            f"Código {df.at[i, 'Cod_Operario']} en catálogo pertenece a "
+            f"'{oper[df.at[i, 'Cod_Operario']]}'"))
 
-    df["Fecha_Envio"] = df["ingreso_raw"].map(parse_fecha)
-    df["Fecha"] = df["fecha_raw"].map(parse_fecha).dt.normalize()
+    df["Enviado el"] = df["ingreso_raw"].map(parse_fecha)
+    df["Fecha trabajada"] = df["fecha_raw"].map(parse_fecha).dt.normalize()
     hoy = pd.Timestamp.today().normalize()
     fmin = pd.Timestamp(cfg["fecha_minima"])
-    f, fi = df["Fecha"], df["Fecha_Envio"].dt.normalize()
+    f, fi = df["Fecha trabajada"], df["Enviado el"].dt.normalize()
 
-    al.add(f.isna(), SEV_ERROR, "Fecha del reporte inválida")
-    al.add(f.notna() & ((f < fmin) | (f > hoy)), SEV_ERROR, "Fecha del reporte fuera de rango")
-    al.add(df["Fecha_Envio"].isna(), SEV_ADV, "Marca temporal inválida")
-    al.add(f.notna() & fi.notna() & (f > fi), SEV_ADV, "Fecha del reporte posterior al envío")
+    al.add(f.isna(), SEV_ERROR, "Fecha trabajada inválida")
+    al.add(f.notna() & ((f < fmin) | (f > hoy)), SEV_ERROR, "Fecha trabajada fuera de rango")
+    al.add(df["Enviado el"].isna(), SEV_ADV, "Marca temporal inválida")
+    al.add(f.notna() & fi.notna() & (f > fi), SEV_ADV, "Fecha trabajada posterior al envío")
     atraso = (fi - f).dt.days
     al.add(atraso > cfg["dias_atraso_max"], SEV_ADV,
            lambda i: f"Reportado {int(atraso[i])} días después (revisar día/mes)")
@@ -369,18 +369,18 @@ def normalizar(largo: pd.DataFrame, cat: dict, cfg: dict) -> tuple[pd.DataFrame,
            lambda i: f"Hora de inicio inválida: '{texto_limpio(df.at[i, 'hora_raw'])}'")
     al.add(nota.notna(), SEV_INFO, lambda i: nota[i])
 
-    # la orden se deja como texto y completa: 1043A no es lo mismo que 1043
-    df["Orden"] = (df["orden_raw"].map(texto_limpio).str.upper()
-                             .str.replace(r"\s+", "", regex=True))
-    df.loc[df["Orden"] == "", "Orden"] = "0"
-    patron = re.compile(cfg["patron_orden"])
-    no_std = (df["Orden"] != "0") & ~df["Orden"].map(lambda o: bool(patron.match(o)))
-    al.add(no_std, SEV_ADV, lambda i: f"Orden con formato no estándar: '{df.at[i, 'Orden']}'")
+    # el pedido se deja como texto y completo: 1043A no es lo mismo que 1043
+    df["Pedido"] = (df["pedido_raw"].map(texto_limpio).str.upper()
+                               .str.replace(r"\s+", "", regex=True))
+    df.loc[df["Pedido"] == "", "Pedido"] = "0"
+    patron = re.compile(cfg["patron_pedido"])
+    no_std = (df["Pedido"] != "0") & ~df["Pedido"].map(lambda p: bool(patron.match(p)))
+    al.add(no_std, SEV_ADV, lambda i: f"Pedido con formato no estándar: '{df.at[i, 'Pedido']}'")
 
     for raw, salida, clave, nombre in [
         ("centro_raw", "Centro", "centros", "Centro"),
-        ("actividad_raw", "Actividad", "actividades", "Actividad"),
-        ("maquina_raw", "Maquina", "maquinas", "Máquina"),
+        ("labor_raw", "Labor", "labores", "Labor"),
+        ("maquina_raw", "Máquina", "maquinas", "Máquina"),
     ]:
         codigo = df[raw].map(extraer_codigo)
         df[f"_cod_{clave}"] = codigo
@@ -392,21 +392,21 @@ def normalizar(largo: pd.DataFrame, cat: dict, cfg: dict) -> tuple[pd.DataFrame,
         al.add(~vacio & etiqueta.isna(), SEV_ADV,
                lambda i, o=original, n=nombre: f"{n} '{o[i]}' no existe en el catálogo")
 
-    al.add(df["_cod_actividades"].isin(cfg["actividades_requieren_orden"])
-           & (df["Orden"] == "0"),
-           SEV_ADV, "Actividad productiva sin número de orden")
+    al.add(df["_cod_labores"].isin(cfg["labores_requieren_pedido"])
+           & (df["Pedido"] == "0"),
+           SEV_ADV, "Labor del grupo A sin número de pedido")
     return df, al
 
 
 def construir_jornadas(df: pd.DataFrame, al: Alertas, cfg: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
     df = df.copy()
-    df["_jornada"] = (df["Cod_Trabajador"].fillna("¿" + df["Trabajador"])
-                      + "|" + df["Fecha"].dt.strftime("%Y-%m-%d").fillna("SIN_FECHA"))
+    df["_jornada"] = (df["Cod_Operario"].fillna("¿" + df["Operario"])
+                      + "|" + df["Fecha trabajada"].dt.strftime("%Y-%m-%d").fillna("SIN_FECHA"))
 
     n_envios = df.groupby("_jornada")["Envio_ID"].transform("nunique")
     descartados = df.iloc[0:0].copy()
     if cfg["modo_duplicados"] == "ultimo_envio":
-        ultimo = (df.sort_values(["Fecha_Envio", "Fila_Origen"])
+        ultimo = (df.sort_values(["Enviado el", "Fila_Origen"])
                   .groupby("_jornada")["Envio_ID"].last())
         conservar = df["Envio_ID"] == df["_jornada"].map(ultimo)
         descartados = df[~conservar].copy()
@@ -434,7 +434,7 @@ def construir_jornadas(df: pd.DataFrame, al: Alertas, cfg: dict) -> tuple[pd.Dat
 
     df = df.sort_values(["_jornada", "_min_adj", "Fila_Origen", "Bloque_Origen"], na_position="last")
     g = df.groupby("_jornada", sort=False)
-    df["Item"] = g.cumcount() + 1
+    df["Consecutivo"] = g.cumcount() + 1
     df["_fin_adj"] = g["_min_adj"].shift(-1)
     # la última labor es la última con hora válida: una hora mala no cierra el turno
     con_hora = df["_min_adj"].notna()
@@ -448,14 +448,15 @@ def construir_jornadas(df: pd.DataFrame, al: Alertas, cfg: dict) -> tuple[pd.Dat
     dur = df["_fin_adj"] - df["_min_adj"]
     df["Horas_Decimal"] = (dur / 60).round(4)
 
-    act = df["_cod_actividades"]
+    lab = df["_cod_labores"]
     ultima = df["_es_ultima"]
-    tipo = np.where(act.isin(cfg["actividades_pausa"]), "Pausa", "Labor")
-    tipo = np.where(ultima & act.isin(cfg["actividades_cierre"]), "Fin de turno", tipo)
-    tipo = np.where(ultima & act.isin(cfg["actividades_permiso"]), "Fin de turno (permiso)", tipo)
+    tipo = np.where(lab.isin(cfg["labores_descanso"]), "Descanso", "Labor")
+    tipo = np.where(ultima & lab.isin(cfg["labores_cierre"]), "Fin de jornada", tipo)
+    tipo = np.where(ultima & lab.isin(cfg["labores_salida_anticipada"]), "Salida anticipada", tipo)
     tipo = np.where(~con_hora, "Sin hora válida", tipo)
     df["Tipo_Registro"] = tipo
-    sin_salida = ultima & ~df["Tipo_Registro"].str.startswith("Fin de turno") & df["_min"].notna()
+    cierra = df["Tipo_Registro"].isin(["Fin de jornada", "Salida anticipada"])
+    sin_salida = ultima & ~cierra & df["_min"].notna()
     al.add(sin_salida, SEV_ADV, "Jornada sin marca de salida (última labor sin hora fin)")
 
     al.add(dur == 0, SEV_ADV, "Duración 00:00 (hora de inicio repetida)")
@@ -466,12 +467,12 @@ def construir_jornadas(df: pd.DataFrame, al: Alertas, cfg: dict) -> tuple[pd.Dat
            lambda i: f"Jornada de {span[i] / 60:.1f} h entre entrada y salida")
 
     # fracción de día: Excel y Power BI lo leen como hora real
-    df["Hora_Inicio"] = (df["_min_adj"] % 1440) / 1440
-    df["Hora_Fin"] = (df["_fin_adj"] % 1440) / 1440
-    df["Duracion"] = dur / 1440
-    df["ID_Registro"] = (df["Cod_Trabajador"].fillna("SC") + "-"
-                         + df["Fecha"].dt.strftime("%Y%m%d").fillna("SINFECHA") + "-"
-                         + df["Item"].astype(str).str.zfill(2))
+    df["Desde"] = (df["_min_adj"] % 1440) / 1440
+    df["Hasta"] = (df["_fin_adj"] % 1440) / 1440
+    df["Duración"] = dur / 1440
+    df["ID_Registro"] = (df["Cod_Operario"].fillna("SC") + "-"
+                         + df["Fecha trabajada"].dt.strftime("%Y%m%d").fillna("SINFECHA") + "-"
+                         + df["Consecutivo"].astype(str).str.zfill(2))
     return df, descartados
 
 
@@ -485,16 +486,16 @@ def armar_cuadre(df, descartados, stats) -> pd.DataFrame:
     return pd.DataFrame([
         ("Archivos procesados", len(stats)),
         ("Filas leídas (envíos del formulario)", sum(s["filas_leidas"] for s in stats)),
-        ("Bloques de actividad con datos", total_bloques),
+        ("Bloques de labor con datos", total_bloques),
         ("Filas en Normalizado", len(df)),
         ("Filas en Descartados", len(descartados)),
         ("Cuadre bloques = salida + descartados", "OK" if cuadra else "DESCUADRE"),
-        ("Jornadas (trabajador + fecha)", df["_jornada"].nunique()),
-        ("Trabajadores", df["Cod_Trabajador"].nunique()),
-        ("Fecha mínima reportada", df["Fecha"].min()),
-        ("Fecha máxima reportada", df["Fecha"].max()),
+        ("Jornadas (operario + fecha)", df["_jornada"].nunique()),
+        ("Operarios", df["Cod_Operario"].nunique()),
+        ("Fecha mínima reportada", df["Fecha trabajada"].min()),
+        ("Fecha máxima reportada", df["Fecha trabajada"].max()),
         ("Horas totales con duración calculada", round(df.loc[validas, "Horas_Decimal"].sum(), 2)),
-        ("Horas sin pausas", round(df.loc[validas & (df["Tipo_Registro"] == "Labor"),
+        ("Horas sin descansos", round(df.loc[validas & (df["Tipo_Registro"] == "Labor"),
                                             "Horas_Decimal"].sum(), 2)),
         *[(f"Filas con severidad {s}", int((df["Severidad"] == s).sum()))
           for s in ("OK", "Info", "Advertencia", "Error")],
@@ -529,9 +530,9 @@ def procesar(crudos: dict[str, pd.DataFrame], cat: dict, cfg: dict):
     df, descartados = construir_jornadas(df, al, cfg)
     df["Severidad"], df["Alertas"] = al.columnas(df.index)
     df = df.sort_values(
-        ["Fecha", "Cod_Trabajador", "Item"],
+        ["Fecha trabajada", "Cod_Operario", "Consecutivo"],
         ascending=[not cfg["orden_salida_desc"], True, True],
-        key=lambda s: pd.to_numeric(s, errors="coerce") if s.name == "Cod_Trabajador" else s)
+        key=lambda s: pd.to_numeric(s, errors="coerce") if s.name == "Cod_Operario" else s)
 
     return df, descartados, armar_cuadre(df, descartados, stats), resumir_alertas(al)
 
@@ -555,18 +556,18 @@ def exportar(df, descartados, cuadre, resumen, ruta: Path) -> None:
         cuadre.to_excel(xw, sheet_name="Cuadre", index=False)
         if len(descartados):
             descartados[["Archivo_Origen", "Fila_Origen", "Bloque_Origen",
-                         "Trabajador", "Fecha", "hora_raw",
-                         "orden_raw"]].to_excel(xw, sheet_name="Descartados", index=False)
+                         "Operario", "Fecha trabajada", "hora_raw",
+                         "pedido_raw"]].to_excel(xw, sheet_name="Descartados", index=False)
 
         ws = xw.sheets["Normalizado"]
         formatos = {
-            "Fecha_Envio": "dd/mm/yyyy hh:mm:ss", "Fecha": "dd/mm/yyyy",
-            "Hora_Inicio": "hh:mm", "Hora_Fin": "hh:mm", "Duracion": "[h]:mm",
+            "Enviado el": "dd/mm/yyyy hh:mm:ss", "Fecha trabajada": "dd/mm/yyyy",
+            "Desde": "hh:mm", "Hasta": "hh:mm", "Duración": "[h]:mm",
             "Horas_Decimal": "0.00",
         }
-        anchos = {"Trabajador": 30, "Maquina": 18,
-                  "Actividad": 22, "Centro": 18, "Alertas": 80,
-                  "Fecha_Envio": 19, "ID_Registro": 20, "Archivo_Origen": 24}
+        anchos = {"Fecha trabajada": 16, "Operario": 30, "Máquina": 18,
+                  "Labor": 24, "Centro": 18, "Alertas": 80,
+                  "Enviado el": 19, "ID_Registro": 20, "Archivo_Origen": 24}
         relleno = PatternFill("solid", fgColor="1F4E79")
         for j, nombre in enumerate(salida.columns, start=1):
             letra = get_column_letter(j)
